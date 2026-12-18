@@ -413,7 +413,12 @@ final class AppCoordinator {
             streamingBackendProvider: { [weak settingsRef] in
                 settingsRef?.resolvedTranscriptionBackend ?? .parakeet
             },
-            speakerIdentityService: speakerIdentityService
+            speakerIdentityService: speakerIdentityService,
+            boardConfigurationProvider: { [weak settingsRef] in
+                // Tests never reach out to the LAN board.
+                guard !AppTestMode.isRunningAnyTests else { return .disabled }
+                return settingsRef?.boardSTTConfiguration ?? .disabled
+            }
         )
         self.audioRecorder.setPreferredInputDeviceUID(settingsStore.selectedInputDeviceUID)
         
@@ -2273,6 +2278,12 @@ final class AppCoordinator {
         // so escape-to-cancel and modifier tracking become available mid-session.
         ensureGlobalKeyMonitorsIfPossible()
 
+        // Probe the home board (~300 ms, cached ~30 s) while the user speaks so the stop
+        // path already knows whether to transcribe there or locally.
+        Task { [transcriptionService] in
+            await transcriptionService.prefetchBoardHealth()
+        }
+
         await beginStreamingSessionIfAvailable()
 
         let didStartRecording: Bool
@@ -2394,6 +2405,17 @@ final class AppCoordinator {
             return true
         }
         return normalizedText.caseInsensitiveCompare("[BLANK AUDIO]") == .orderedSame
+    }
+
+    static let boardHistoryModelLabel = "BC-250 board (Whisper)"
+
+    /// History "model used" label: the board when the transcript came from it, otherwise
+    /// the local model.
+    private func historyModelLabel(
+        localModel: String,
+        executedOn: TranscriptionExecutionLocation?
+    ) -> String {
+        executedOn == .board ? Self.boardHistoryModelLabel : localModel
     }
 
     static func shouldPersistHistory(outputSucceeded: Bool, text: String) -> Bool {
@@ -2723,12 +2745,23 @@ final class AppCoordinator {
             }
         }
 
+        let recordedAudio: Data
         do {
-            _ = try await audioRecorder.stopRecording()
+            recordedAudio = try await audioRecorder.stopRecording()
         } catch {
             Log.app.error("Failed to stop recording for streaming session: \(error)")
             await cancelStreamingSession(preserveInsertedText: true)
             throw error
+        }
+
+        // Live text came from the local streaming engine; the board (when reachable)
+        // re-transcribes the whole recording for the final text, in parallel with the
+        // local finalization below.
+        let boardFinalTextTask = Task { [transcriptionService, settingsStore] in
+            await transcriptionService.transcribeOnBoardIfAvailable(
+                audioData: recordedAudio,
+                options: TranscriptionOptions(language: settingsStore.selectedAppLanguage)
+            )
         }
 
         await flushStreamingSessionWork()
@@ -2740,6 +2773,7 @@ final class AppCoordinator {
             Log.transcription.info("Streaming transcription finalized")
         } catch {
             Log.transcription.error("Failed to stop streaming transcription: \(error)")
+            boardFinalTextTask.cancel()
             await cancelStreamingSession(preserveInsertedText: true)
             throw error
         }
@@ -2747,7 +2781,11 @@ final class AppCoordinator {
         clearStreamingSessionBindings(cancelPendingWork: false)
         isStreamingTranscriptionSessionActive = false
 
-        var (textAfterReplacements, appliedReplacements) = try dictionaryStore.applyReplacements(to: finalStreamedText)
+        let boardFinalText = await boardFinalTextTask.value
+        let executedOn = transcriptionService.lastExecutionLocation
+        var (textAfterReplacements, appliedReplacements) = try dictionaryStore.applyReplacements(
+            to: boardFinalText ?? finalStreamedText
+        )
         textAfterReplacements = normalizedTranscriptionText(textAfterReplacements)
         self.lastAppliedReplacements = appliedReplacements
         if !appliedReplacements.isEmpty {
@@ -2758,18 +2796,21 @@ final class AppCoordinator {
         // fold dictionary replacements onto its refined output rather than the raw stream.
         // The coordinator's drained text is the currently-displayed string; dictionary
         // replacements run on top, and the outer finishStreamingInsertion below performs
-        // one final diff/retype that lands the post-replacement text.
+        // one final diff/retype that lands the post-replacement text. A board transcript of
+        // the full recording outranks the refined stream; the coordinator is still drained.
         let coord = streamingRefinementCoordinator
         if let coord {
             let coordText = await coord.awaitFinalTextAndDrain()
-            let (coordAfterReplacements, coordReplacements) = try dictionaryStore.applyReplacements(
-                to: coordText
-            )
-            textAfterReplacements = normalizedTranscriptionText(coordAfterReplacements)
-            self.lastAppliedReplacements = coordReplacements
-            if !coordReplacements.isEmpty {
-                Log.app.info(
-                    "Applied \(coordReplacements.count) dictionary replacements to refined stream")
+            if boardFinalText == nil {
+                let (coordAfterReplacements, coordReplacements) = try dictionaryStore.applyReplacements(
+                    to: coordText
+                )
+                textAfterReplacements = normalizedTranscriptionText(coordAfterReplacements)
+                self.lastAppliedReplacements = coordReplacements
+                if !coordReplacements.isEmpty {
+                    Log.app.info(
+                        "Applied \(coordReplacements.count) dictionary replacements to refined stream")
+                }
             }
         }
 
@@ -2828,7 +2869,7 @@ final class AppCoordinator {
                 text: textAfterReplacements,
                 originalText: originalStreamedText,
                 duration: duration,
-                modelUsed: settingsStore.selectedModel,
+                modelUsed: historyModelLabel(localModel: settingsStore.selectedModel, executedOn: executedOn),
                 enhancedWith: enhancedWithModel,
                 diarizationSegmentsJSON: nil
             )
@@ -2889,12 +2930,14 @@ final class AppCoordinator {
         Log.app.info("Speaker diarization \(diarizationEnabled ? "enabled" : "disabled") for batch transcription")
 
         let transcriptionOutput: TranscriptionOutput
+        var executedOn: TranscriptionExecutionLocation?
         do {
             transcriptionOutput = try await transcriptionService.transcribe(
                 audioData: audioData,
                 diarizationEnabled: diarizationEnabled,
                 options: TranscriptionOptions(language: settingsStore.selectedAppLanguage)
             )
+            executedOn = transcriptionService.lastExecutionLocation
         } catch let error as TranscriptionService.TranscriptionError {
             Log.app.error("Transcription failed: \(error)")
             resetProcessingState()
@@ -3198,7 +3241,7 @@ final class AppCoordinator {
                 text: finalText,
                 originalText: originalText,
                 duration: duration,
-                modelUsed: settingsStore.selectedModel,
+                modelUsed: historyModelLabel(localModel: settingsStore.selectedModel, executedOn: executedOn),
                 enhancedWith: enhancedWithModel,
                 diarizationSegmentsJSON: diarizationSegmentsJSON
             )
@@ -3976,6 +4019,7 @@ final class AppCoordinator {
                 diarizationEnabled: true,
                 options: TranscriptionOptions(language: settingsStore.selectedAppLanguage)
             )
+            let executedOn = transcriptionService.lastExecutionLocation
             let diarizationSegmentsJSON = encodeDiarizationSegmentsJSON(transcriptionOutput.diarizedSegments)
 
             recordingState.updateJob(
@@ -3999,7 +4043,7 @@ final class AppCoordinator {
                 text: finalText,
                 originalText: nil,
                 duration: duration,
-                modelUsed: settingsStore.selectedModel,
+                modelUsed: historyModelLabel(localModel: settingsStore.selectedModel, executedOn: executedOn),
                 enhancedWith: nil,
                 diarizationSegmentsJSON: diarizationSegmentsJSON,
                 sourceKind: managedAsset.sourceKind,
@@ -4170,6 +4214,7 @@ final class AppCoordinator {
                 diarizationEnabled: true,
                 options: TranscriptionOptions(language: options.language)
             )
+            let executedOn = transcriptionService.lastExecutionLocation
             let diarizationSegmentsJSON = encodeDiarizationSegmentsJSON(transcriptionOutput.diarizedSegments)
 
             try Task.checkCancellation()
@@ -4196,7 +4241,10 @@ final class AppCoordinator {
                 text: finalText,
                 originalText: nil,
                 duration: preparedAudio.duration,
-                modelUsed: activeModelName ?? settingsStore.selectedModel,
+                modelUsed: historyModelLabel(
+                    localModel: activeModelName ?? settingsStore.selectedModel,
+                    executedOn: executedOn
+                ),
                 enhancedWith: nil,
                 diarizationSegmentsJSON: diarizationSegmentsJSON,
                 sourceKind: managedAsset.sourceKind,

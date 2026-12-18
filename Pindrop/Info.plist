@@ -28,6 +28,8 @@
 	<true/>
 	<key>NSHumanReadableCopyright</key>
 	<string></string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Pindrop connects to your home speech server on the local network to transcribe your voice.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Pindrop needs microphone access to transcribe your voice.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>

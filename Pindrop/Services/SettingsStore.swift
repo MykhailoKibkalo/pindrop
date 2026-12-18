@@ -268,6 +268,8 @@ final class SettingsStore: ObservableObject {
          - Return only the formatted note without any commentary
          """
       static let mentionTemplateOverridesJSON = "{}"
+      static let boardTranscriptionEnabled = true
+      static let boardAddress = BoardSTTConfiguration.defaultHost
 
       enum Hotkeys {
          static let toggleHotkey = "⌥Space"
@@ -448,6 +450,14 @@ final class SettingsStore: ObservableObject {
    @AppStorage("streamingPostStopEnhancementEnabled", store: SettingsStoreRuntime.appStorageStore)
    var streamingPostStopEnhancementEnabled: Bool = false
 
+   /// Transcribe on the home board (BC-250) Whisper server when it is reachable. ON by
+   /// default; the local engine stays the automatic fallback.
+   @AppStorage("boardTranscriptionEnabled", store: SettingsStoreRuntime.appStorageStore)
+   var boardTranscriptionEnabled: Bool = Defaults.boardTranscriptionEnabled
+   /// Board host, `host:port`, or full URL. Bare hosts use port 8177.
+   @AppStorage("boardAddress", store: SettingsStoreRuntime.appStorageStore)
+   var boardAddress: String = Defaults.boardAddress
+
    @Published private(set) var vibeRuntimeState: VibeRuntimeState = .degraded
    @Published private(set) var vibeRuntimeDetail: String = "Vibe mode is disabled."
    @Published private(set) var isApplyingHotkeyUpdate = false
@@ -576,6 +586,10 @@ final class SettingsStore: ObservableObject {
     /// Backend actually usable on this host. Mirrors `selectedTranscriptionBackend` unless
     /// Apple SpeechTranscriber was chosen but is unavailable (e.g., < macOS 26), in which
     /// case we fall back to Parakeet.
+    var boardSTTConfiguration: BoardSTTConfiguration {
+       BoardSTTConfiguration(isEnabled: boardTranscriptionEnabled, address: boardAddress)
+    }
+
     var resolvedTranscriptionBackend: TranscriptionBackend {
        switch selectedTranscriptionBackend {
        case .parakeet:
@@ -998,6 +1012,8 @@ final class SettingsStore: ObservableObject {
       noteEnhancementPrompt = Defaults.noteEnhancementPrompt
       selectedPresetId = nil
       didMigrateToCleanTranscriptDefault = false
+      boardTranscriptionEnabled = Defaults.boardTranscriptionEnabled
+      boardAddress = Defaults.boardAddress
       aiProvider = AIProvider.openai.rawValue
       customLocalProviderType = CustomProviderType.custom.rawValue
       // v2 AI config: clear persisted blobs so tests (and user-initiated resets) start with

@@ -96,6 +96,11 @@ best:
   _self: "Best"
 better:
   _self: "Better"
+board:
+  address: "Board address"
+  available_transcription_runs_on_the_board: "Board available: transcription runs on the board"
+  disabled_transcribing_locally: "Board disabled: transcribing locally"
+  unavailable_transcribing_locally: "Board unavailable: transcribing locally"
 bubble:
   _self: "Bubble"
 built:
@@ -115,6 +120,7 @@ check:
   now: "Check Now"
 checking:
   _self: "Checking..."
+  board: "Checking board…"
 choose:
   a_location_to_save_the_dictionary: "Choose a location to save the dictionary"
   a_location_to_save_the_presets: "Choose a location to save the presets"
@@ -381,6 +387,8 @@ hold:
   to_record_release_to_open_note_editor_with: "Hold to record, release to open note editor with transcription"
   to_record_release_to_stop_and_transcribe: "Hold to record, release to stop and transcribe"
   to_record_release_to_transcribe: "Hold to record, release to transcribe"
+home:
+  board_bc_250: "Home board (BC-250)"
 hotkey:
   conflict: "Hotkey Conflict"
 hotkeys:
@@ -401,6 +409,8 @@ include:
   clipboard_text: "Include clipboard text"
 interface:
   _self: "Interface"
+invalid:
+  board_address: "Invalid board address"
 is:
   assigned_to_both_and_only_the_first_action_wi: "%@ is assigned to both %@ and %@. Only the first action will be active. Update your hotkeys in Settings to resolve this conflict."
 italian:
@@ -902,6 +912,7 @@ toggle:
 transcribe:
   _self: "Transcribe"
   media: "Transcribe Media"
+  on_the_home_board_when_it_is_reachabl: "Transcribe on the home board when it is reachable. Otherwise Pindrop transcribes locally with the selected model."
 transcribed:
   _self: "transcribed"
 transcription:
@@ -949,6 +960,7 @@ updates:
   _self: "Updates"
 use:
   a_tap_to_start_tap_to_finish_shortcut_for_no: "Use a tap-to-start, tap-to-finish shortcut for note capture."
+  board: "Use board"
   clipboard_only: "Use Clipboard Only"
   the_hotkey_to_start_your_first_recording: "Use the hotkey to start your first recording"
   transcription_as_a_placeholder_for_the_trans: "Use ${transcription} as a placeholder for the transcribed text."

@@ -94,6 +94,9 @@ class ModelManager {
                 switch language {
                 case .automatic, .english, .spanish, .french, .german, .portugueseBrazil, .italian, .dutch, .turkish:
                     return true
+                // Ukrainian stays off: Parakeet v3 takes no language hint and drifts into
+                // Russian on short phrases (2026-12-18 check: "Я вже йду" → "Я уже иду").
+                // Use WhisperKit large-v3-turbo with language=uk as the local fallback.
                 case .simplifiedChinese, .japanese, .korean, .ukrainian:
                     return false
                 }

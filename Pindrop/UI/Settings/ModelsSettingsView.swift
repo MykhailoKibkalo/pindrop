@@ -21,6 +21,18 @@ struct ModelsSettingsView: View {
     @State private var searchText = ""
     @State private var visibleModels: [ModelManager.WhisperModel] = []
     @State private var searchTask: Task<Void, Never>?
+    @State private var boardStatus: BoardStatusDisplay = .unknown
+    @State private var boardAddressDraft = ""
+    @State private var boardHealthClient = BoardSTTClient()
+
+    enum BoardStatusDisplay: Equatable {
+        case unknown
+        case checking
+        case disabled
+        case invalidAddress
+        case available
+        case unavailable
+    }
 
     enum ModelFilter: String, CaseIterable {
         case recommended
@@ -86,6 +98,7 @@ struct ModelsSettingsView: View {
         } content: {
             VStack(spacing: 20) {
                 currentModelCard
+                boardCard
                 filterBar
                 modelSearchField
                 availableModelsCard
@@ -126,6 +139,10 @@ struct ModelsSettingsView: View {
         }
         .onDisappear {
             searchTask?.cancel()
+        }
+        .task {
+            boardAddressDraft = settings.boardAddress
+            await refreshBoardStatus()
         }
     }
 
@@ -184,6 +201,115 @@ struct ModelsSettingsView: View {
         }
     }
     
+    // MARK: - Home board (BC-250)
+
+    private var boardCard: some View {
+        SettingsCard(title: localized("Home board (BC-250)", locale: locale), icon: "server.rack") {
+            VStack(alignment: .leading, spacing: 12) {
+                SettingsToggleRow(
+                    title: localized("Use board", locale: locale),
+                    detail: localized(
+                        "Transcribe on the home board when it is reachable. Otherwise Pindrop transcribes locally with the selected model.",
+                        locale: locale
+                    ),
+                    isOn: Binding(
+                        get: { settings.boardTranscriptionEnabled },
+                        set: { newValue in
+                            settings.boardTranscriptionEnabled = newValue
+                            Task { await refreshBoardStatus() }
+                        }
+                    ),
+                    accessibilityIdentifier: "settings.models.board.enabled"
+                )
+
+                HStack(spacing: 8) {
+                    Text(localized("Board address", locale: locale))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    TextField(BoardSTTConfiguration.defaultHost, text: $boardAddressDraft)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 220)
+                        .disabled(!settings.boardTranscriptionEnabled)
+                        .onSubmit { commitBoardAddress() }
+
+                    Button(localized("Check Now", locale: locale)) {
+                        commitBoardAddress()
+                    }
+                    .controlSize(.small)
+                    .disabled(!settings.boardTranscriptionEnabled || boardStatus == .checking)
+
+                    Spacer(minLength: 0)
+                }
+
+                HStack(spacing: 6) {
+                    Image(systemName: boardStatusIcon)
+                        .foregroundStyle(boardStatusColor)
+                    Text(boardStatusText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .accessibilityIdentifier("settings.models.board.status")
+            }
+        }
+    }
+
+    private var boardStatusText: String {
+        switch boardStatus {
+        case .unknown, .checking:
+            return localized("Checking board…", locale: locale)
+        case .disabled:
+            return localized("Board disabled: transcribing locally", locale: locale)
+        case .invalidAddress:
+            return localized("Invalid board address", locale: locale)
+        case .available:
+            return localized("Board available: transcription runs on the board", locale: locale)
+        case .unavailable:
+            return localized("Board unavailable: transcribing locally", locale: locale)
+        }
+    }
+
+    private var boardStatusIcon: String {
+        switch boardStatus {
+        case .unknown, .checking: return "clock"
+        case .disabled: return "pause.circle"
+        case .invalidAddress: return "exclamationmark.triangle"
+        case .available: return "checkmark.circle.fill"
+        case .unavailable: return "laptopcomputer"
+        }
+    }
+
+    private var boardStatusColor: Color {
+        switch boardStatus {
+        case .available: return .green
+        case .invalidAddress: return .orange
+        default: return .secondary
+        }
+    }
+
+    private func commitBoardAddress() {
+        let trimmed = boardAddressDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        settings.boardAddress = trimmed.isEmpty ? BoardSTTConfiguration.defaultHost : trimmed
+        boardAddressDraft = settings.boardAddress
+        Task { await refreshBoardStatus() }
+    }
+
+    private func refreshBoardStatus() async {
+        let configuration = settings.boardSTTConfiguration
+        guard configuration.isEnabled else {
+            boardStatus = .disabled
+            return
+        }
+        guard let baseURL = configuration.baseURL else {
+            boardStatus = .invalidAddress
+            return
+        }
+        boardStatus = .checking
+        let health = await boardHealthClient.health(baseURL: baseURL, forceRefresh: true)
+        boardStatus = health.isAvailable ? .available : .unavailable
+        Log.ui.info("Board health check from settings: \(String(describing: health))")
+    }
+
     private var filterBar: some View {
         HStack(spacing: 8) {
             ForEach(ModelFilter.allCases, id: \.self) { filter in

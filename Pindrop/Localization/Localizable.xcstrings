@@ -131414,6 +131414,168 @@
           }
         }
       }
+    },
+    "home_board_bc_250": {
+      "comment": "home_board_bc_250",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Home board (BC-250)"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Домашня плата (BC-250)"
+          }
+        }
+      }
+    },
+    "use_board": {
+      "comment": "use_board",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use board"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Використовувати плату"
+          }
+        }
+      }
+    },
+    "transcribe_on_the_home_board_when_it_is_reachabl": {
+      "comment": "transcribe_on_the_home_board_when_it_is_reachabl",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transcribe on the home board when it is reachable. Otherwise Pindrop transcribes locally with the selected model."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Розпізнавати мову на домашній платі, коли вона доступна. Інакше Pindrop розпізнає локально вибраною моделлю."
+          }
+        }
+      }
+    },
+    "board_address": {
+      "comment": "board_address",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Board address"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Адреса плати"
+          }
+        }
+      }
+    },
+    "checking_board": {
+      "comment": "checking_board",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checking board…"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Перевіряю плату…"
+          }
+        }
+      }
+    },
+    "board_disabled_transcribing_locally": {
+      "comment": "board_disabled_transcribing_locally",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Board disabled: transcribing locally"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Плату вимкнено: розпізнавання локально"
+          }
+        }
+      }
+    },
+    "invalid_board_address": {
+      "comment": "invalid_board_address",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid board address"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Неправильна адреса плати"
+          }
+        }
+      }
+    },
+    "board_available_transcription_runs_on_the_board": {
+      "comment": "board_available_transcription_runs_on_the_board",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Board available: transcription runs on the board"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Плата доступна: розпізнавання на платі"
+          }
+        }
+      }
+    },
+    "board_unavailable_transcribing_locally": {
+      "comment": "board_unavailable_transcribing_locally",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Board unavailable: transcribing locally"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Плата недоступна: розпізнавання локально"
+          }
+        }
+      }
     }
   }
 }

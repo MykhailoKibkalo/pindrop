@@ -6,6 +6,8 @@ nsaudiocaptureusagedescription:
   _self: "Pindrop потребує доступу до системного аудіо, щоб транскрибувати дзвінки, зустрічі й аудіо з інших програм."
 nshumanreadablecopyright:
   _self: ""
+nslocalnetworkusagedescription:
+  _self: "Pindrop підключається до вашого домашнього сервера розпізнавання мовлення в локальній мережі, щоб транскрибувати ваш голос."
 nsmicrophoneusagedescription:
   _self: "Pindrop потрібен доступ до мікрофона, щоб транскрибувати ваш голос."
 nsspeechrecognitionusagedescription:

@@ -65,6 +65,9 @@ class TranscriptionService {
     private static let maximumTranscriptChunkDurationSeconds: TimeInterval = 12.0
     private static let maximumTranscriptChunkWordCount = 28
     private static let targetTranscriptChunkWordCount = 20
+    /// Longer audio (e.g. hour-long media files) stays on the local engine rather than
+    /// being uploaded to the board in one request.
+    static let maximumBoardAudioDuration: TimeInterval = 20 * 60
 
     private(set) var state: State = .unloaded
     private(set) var error: Error?
@@ -82,6 +85,12 @@ class TranscriptionService {
     private var streamingChunkProfileProvider: @MainActor () -> StreamingChunkProfile
     private var streamingBackendProvider: @MainActor () -> TranscriptionBackend
     private let speakerIdentityService: SpeakerIdentityManaging?
+    private let boardClient: BoardSTTClient
+    private let boardConfigurationProvider: @MainActor () -> BoardSTTConfiguration
+    private var isBoardOnlyTranscriptionInFlight = false
+
+    /// Where the most recent transcription ran: the home board or the local engine.
+    private(set) var lastExecutionLocation: TranscriptionExecutionLocation?
 
     /// True once this service substituted Parakeet for a user-requested Apple backend
     /// that couldn't be provisioned this run. AppCoordinator reads it to surface a
@@ -106,7 +115,9 @@ class TranscriptionService {
         },
         streamingChunkProfileProvider: @escaping @MainActor () -> StreamingChunkProfile = { .standard },
         streamingBackendProvider: @escaping @MainActor () -> TranscriptionBackend = { .parakeet },
-        speakerIdentityService: SpeakerIdentityManaging? = nil
+        speakerIdentityService: SpeakerIdentityManaging? = nil,
+        boardClient: BoardSTTClient? = nil,
+        boardConfigurationProvider: @escaping @MainActor () -> BoardSTTConfiguration = { .disabled }
     ) {
         self.engineFactory = engineFactory
         self.speakerDiarizerFactory = diarizerFactory
@@ -115,6 +126,8 @@ class TranscriptionService {
         self.streamingChunkProfileProvider = streamingChunkProfileProvider
         self.streamingBackendProvider = streamingBackendProvider
         self.speakerIdentityService = speakerIdentityService
+        self.boardClient = boardClient ?? BoardSTTClient()
+        self.boardConfigurationProvider = boardConfigurationProvider
     }
 
     /// Replace the provider that resolves which streaming chunk profile to use. Safe to
@@ -128,6 +141,48 @@ class TranscriptionService {
     /// Apple SpeechTranscriber).
     func setStreamingBackendProvider(_ provider: @escaping @MainActor () -> TranscriptionBackend) {
         self.streamingBackendProvider = provider
+    }
+
+    /// Warm the board health cache (~300 ms probe, cached ~30 s) so the stop-of-recording path
+    /// does not wait on it. Call when a recording starts.
+    func prefetchBoardHealth() async {
+        let configuration = boardConfigurationProvider()
+        guard configuration.isActive, let baseURL = configuration.baseURL else { return }
+        let status = await boardClient.health(baseURL: baseURL)
+        Log.transcription.debug("Board health prefetch: \(String(describing: status))")
+    }
+
+    /// Final text for a streaming session: the board's transcript of the whole recording when
+    /// the board is reachable, otherwise nil (the caller keeps the local streamed text).
+    /// Does not touch `state`, so it can run while the streaming engine finalizes.
+    func transcribeOnBoardIfAvailable(audioData: Data, options: TranscriptionOptions) async -> String? {
+        guard !audioData.isEmpty,
+              let board = await availableBoardEngine(
+                configuration: boardConfigurationProvider(),
+                audioByteCount: audioData.count
+              )
+        else {
+            lastExecutionLocation = .local
+            Log.transcription.infoVisible("Final streaming text executed on \(TranscriptionExecutionLocation.local.logLabel)")
+            return nil
+        }
+
+        let startTime = Date()
+        do {
+            let text = try await board.transcribe(audioData: audioData, options: options)
+            lastExecutionLocation = .board
+            Log.transcription.infoVisible(
+                "Final streaming text executed on \(TranscriptionExecutionLocation.board.logLabel) in \(String(format: "%.2f", Date().timeIntervalSince(startTime)))s"
+            )
+            return text
+        } catch {
+            boardClient.markUnavailable(baseURL: board.baseURL, reason: error.localizedDescription)
+            lastExecutionLocation = .local
+            Log.transcription.warningVisible(
+                "Board transcription failed (\(error.localizedDescription)); keeping local streamed text"
+            )
+            return nil
+        }
     }
 
     /// Read-and-clear the Apple fallback flag. Returns true exactly once after a
@@ -276,7 +331,11 @@ class TranscriptionService {
     ) async throws -> TranscriptionOutput {
         Log.transcription.debug("Transcribe called with \(audioData.count) bytes, state: \(String(describing: self.state))")
 
-        guard let engine else {
+        // The board can transcribe while no local model is loaded yet (e.g. a first-launch
+        // Neural Engine compile); without either there is nothing to run.
+        let boardConfiguration = boardConfigurationProvider()
+        let localEngine = engine
+        guard localEngine != nil || boardConfiguration.isActive else {
             throw TranscriptionError.modelNotLoaded
         }
 
@@ -284,23 +343,53 @@ class TranscriptionService {
             throw TranscriptionError.invalidAudioData
         }
 
-        guard state != .transcribing else {
+        guard state != .transcribing, !isBoardOnlyTranscriptionInFlight else {
             throw TranscriptionError.transcriptionFailed("Transcription already in progress")
         }
 
-        state = .transcribing
+        // Only drive `state` when a local engine is loaded; a board-only request must not
+        // clobber an in-progress model load (`.loading`).
+        let drivesState = localEngine != nil
+        if drivesState {
+            state = .transcribing
+        } else {
+            isBoardOnlyTranscriptionInFlight = true
+        }
+        defer {
+            if drivesState {
+                state = .ready
+            } else {
+                isBoardOnlyTranscriptionInFlight = false
+            }
+        }
 
         do {
             let floatCount = audioData.count / MemoryLayout<Float>.size
             let duration = Double(floatCount) / Double(Self.sampleRate)
-            let providerName = currentProvider?.rawValue ?? "unknown"
+
+            let board = await availableBoardEngine(
+                configuration: boardConfiguration,
+                audioByteCount: audioData.count
+            )
+            guard board != nil || localEngine != nil else {
+                throw TranscriptionError.modelNotLoaded
+            }
+            let routedEngine = BoardFallbackTranscriptionEngine(
+                board: board,
+                local: localEngine,
+                onBoardFailure: { [weak self] board, error in
+                    self?.boardClient.markUnavailable(baseURL: board.baseURL, reason: error.localizedDescription)
+                }
+            )
+
+            let providerName = board != nil ? "board" : (currentProvider?.rawValue ?? "unknown")
             Log.transcription.info("Transcribing \(floatCount) samples (\(String(format: "%.2f", duration))s) using \(providerName)")
 
             let startTime = Date()
             let samples = dataToFloatArray(audioData)
 
             let output = try await transcribeWithOptionalDiarization(
-                engine: engine,
+                engine: routedEngine,
                 audioData: audioData,
                 samples: samples,
                 sampleRate: Self.sampleRate,
@@ -309,18 +398,43 @@ class TranscriptionService {
             )
 
             let elapsed = Date().timeIntervalSince(startTime)
-            Log.transcription.info("Transcription completed in \(String(format: "%.2f", elapsed))s")
+            let location = routedEngine.lastLocation ?? .local
+            lastExecutionLocation = location
+            Log.transcription.infoVisible(
+                "Transcription executed on \(location.logLabel) in \(String(format: "%.2f", elapsed))s"
+            )
 
-            state = .ready
             Log.transcription.debug("Result redacted (chars=\(output.text.count), diarizedSegments=\(output.diarizedSegments?.count ?? 0))")
             return output
         } catch let error as TranscriptionError {
-            state = .ready
             throw error
         } catch {
-            state = .ready
             throw TranscriptionError.transcriptionFailed(error.localizedDescription)
         }
+    }
+
+    /// A board engine when the board is enabled, healthy (cached probe), and the audio is
+    /// short enough to upload; nil means "use the local engine".
+    private func availableBoardEngine(
+        configuration: BoardSTTConfiguration,
+        audioByteCount: Int
+    ) async -> BoardTranscriptionEngine? {
+        guard configuration.isActive, let baseURL = configuration.baseURL else {
+            return nil
+        }
+
+        let duration = Double(audioByteCount / MemoryLayout<Float>.size) / Double(Self.sampleRate)
+        guard duration <= Self.maximumBoardAudioDuration else {
+            Log.transcription.info("Audio is \(Int(duration))s, longer than the board limit; using local engine")
+            return nil
+        }
+
+        let health = await boardClient.health(baseURL: baseURL)
+        guard health.isAvailable else {
+            Log.transcription.info("Board unavailable (\(String(describing: health))); using local engine")
+            return nil
+        }
+        return BoardTranscriptionEngine(client: boardClient, baseURL: baseURL)
     }
 
     func unloadModel() async {

@@ -67,3 +67,9 @@ package.json
 
 # Local test recordings / captures
 video/
+
+# Local ESPnet TTS checkpoint kept in the repo root (never commit; 446 MB)
+/model.pth
+/config.yaml
+/feats_stats.npz
+/spk_xvector.ark

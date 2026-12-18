@@ -770,6 +770,24 @@
         }
       }
     },
+    "nslocalnetworkusagedescription": {
+      "comment": "nslocalnetworkusagedescription",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pindrop connects to your home speech server on the local network to transcribe your voice."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pindrop підключається до вашого домашнього сервера розпізнавання мовлення в локальній мережі, щоб транскрибувати ваш голос."
+          }
+        }
+      }
+    },
     "nsmicrophoneusagedescription": {
       "comment": "nsmicrophoneusagedescription",
       "extractionState": "manual",

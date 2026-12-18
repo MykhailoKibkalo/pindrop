@@ -6,6 +6,8 @@ nsaudiocaptureusagedescription:
   _self: "Pindrop needs system audio access to transcribe calls, meetings, and other app audio."
 nshumanreadablecopyright:
   _self: ""
+nslocalnetworkusagedescription:
+  _self: "Pindrop connects to your home speech server on the local network to transcribe your voice."
 nsmicrophoneusagedescription:
   _self: "Pindrop needs microphone access to transcribe your voice."
 nsspeechrecognitionusagedescription:

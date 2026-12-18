@@ -96,6 +96,11 @@ best:
   _self: "Найкращий"
 better:
   _self: "Кращий"
+board:
+  address: "Адреса плати"
+  available_transcription_runs_on_the_board: "Плата доступна: розпізнавання на платі"
+  disabled_transcribing_locally: "Плату вимкнено: розпізнавання локально"
+  unavailable_transcribing_locally: "Плата недоступна: розпізнавання локально"
 bubble:
   _self: "Бульбашка"
 built:
@@ -115,6 +120,7 @@ check:
   now: "Перевірити зараз"
 checking:
   _self: "Перевірка..."
+  board: "Перевіряю плату…"
 choose:
   a_location_to_save_the_dictionary: "Виберіть місце для збереження словника"
   a_location_to_save_the_presets: "Виберіть місце для збереження пресетів"
@@ -381,6 +387,8 @@ hold:
   to_record_release_to_open_note_editor_with: "Утримуйте, щоб записати; відпустіть, щоб відкрити редактор нотаток із транскрипцією"
   to_record_release_to_stop_and_transcribe: "Утримуйте, щоб записати; відпустіть, щоб зупинити та транскрибувати"
   to_record_release_to_transcribe: "Утримуйте, щоб записати; відпустіть, щоб транскрибувати"
+home:
+  board_bc_250: "Домашня плата (BC-250)"
 hotkey:
   conflict: "Конфлікт гарячих клавіш"
 hotkeys:
@@ -401,6 +409,8 @@ include:
   clipboard_text: "Включити текст із буфера обміну"
 interface:
   _self: "Інтерфейс"
+invalid:
+  board_address: "Неправильна адреса плати"
 is:
   assigned_to_both_and_only_the_first_action_wi: "%@ призначено і %@, і %@. Активною буде лише перша дія. Оновіть гарячі клавіші в Налаштуваннях, щоб вирішити цей конфлікт."
 italian:
@@ -902,6 +912,7 @@ toggle:
 transcribe:
   _self: "Транскрибувати"
   media: "Транскрибувати медіа"
+  on_the_home_board_when_it_is_reachabl: "Розпізнавати мову на домашній платі, коли вона доступна. Інакше Pindrop розпізнає локально вибраною моделлю."
 transcribed:
   _self: "транскрибовано"
 transcription:
@@ -949,6 +960,7 @@ updates:
   _self: "Оновлення"
 use:
   a_tap_to_start_tap_to_finish_shortcut_for_no: "Використовуйте комбінацію клавіш «торкнутися-щоб-почати, торкнутися-щоб-закінчити» для запису нотаток."
+  board: "Використовувати плату"
   clipboard_only: "Використовувати лише буфер обміну"
   the_hotkey_to_start_your_first_recording: "Використайте гарячу клавішу, щоб почати свій перший запис"
   transcription_as_a_placeholder_for_the_trans: "Використовуйте ${transcription} як плейсхолдер для транскрибованого тексту."
