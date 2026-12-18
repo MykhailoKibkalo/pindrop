@@ -15,6 +15,8 @@ final class LocalHTTPTestServer: @unchecked Sendable {
     enum Behavior: Sendable {
         /// Reply with a status and body, then close the connection.
         case respond(status: Int, body: String, contentType: String = "application/json")
+        /// Reply only after a delay, like the board's on-demand Whisper cold start.
+        case respondAfter(delay: TimeInterval, status: Int, body: String)
         /// Accept the request and never answer (client-side timeout).
         case hang
         /// Close the connection as soon as the request head arrives, before the body is read
@@ -164,6 +166,10 @@ final class LocalHTTPTestServer: @unchecked Sendable {
             return
         case .dropMidRequest:
             close(connection)
+        case .respondAfter(let delay, let status, let body):
+            queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+                self?.respond(on: connection, behavior: .respond(status: status, body: body))
+            }
         case .respond(let status, let body, let contentType):
             let bodyData = Data(body.utf8)
             var response = "HTTP/1.1 \(status) \(Self.reasonPhrase(status))\r\n"

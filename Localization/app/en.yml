@@ -40,6 +40,8 @@ ai:
   model: "AI Model"
 all:
   _self: "All"
+allow:
+  pindrop_in_system_settings_privacy_securit: "Allow Pindrop in System Settings → Privacy & Security → Local Network"
 an:
   error_occurred_while_enhancing_your_transcrip: |-
     An error occurred while enhancing your transcription:

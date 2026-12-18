@@ -32,6 +32,7 @@ struct ModelsSettingsView: View {
         case invalidAddress
         case available
         case unavailable
+        case localNetworkDenied
     }
 
     enum ModelFilter: String, CaseIterable {
@@ -266,6 +267,8 @@ struct ModelsSettingsView: View {
             return localized("Board available: transcription runs on the board", locale: locale)
         case .unavailable:
             return localized("Board unavailable: transcribing locally", locale: locale)
+        case .localNetworkDenied:
+            return localized("Allow Pindrop in System Settings → Privacy & Security → Local Network", locale: locale)
         }
     }
 
@@ -276,13 +279,14 @@ struct ModelsSettingsView: View {
         case .invalidAddress: return "exclamationmark.triangle"
         case .available: return "checkmark.circle.fill"
         case .unavailable: return "laptopcomputer"
+        case .localNetworkDenied: return "lock.shield"
         }
     }
 
     private var boardStatusColor: Color {
         switch boardStatus {
         case .available: return .green
-        case .invalidAddress: return .orange
+        case .invalidAddress, .localNetworkDenied: return .orange
         default: return .secondary
         }
     }
@@ -306,7 +310,11 @@ struct ModelsSettingsView: View {
         }
         boardStatus = .checking
         let health = await boardHealthClient.health(baseURL: baseURL, forceRefresh: true)
-        boardStatus = health.isAvailable ? .available : .unavailable
+        switch health {
+        case .available: boardStatus = .available
+        case .localNetworkDenied: boardStatus = .localNetworkDenied
+        case .unavailable: boardStatus = .unavailable
+        }
         Log.ui.info("Board health check from settings: \(String(describing: health))")
     }
 

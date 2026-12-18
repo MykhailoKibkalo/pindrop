@@ -431,7 +431,13 @@ class TranscriptionService {
 
         let health = await boardClient.health(baseURL: baseURL)
         guard health.isAvailable else {
-            Log.transcription.info("Board unavailable (\(String(describing: health))); using local engine")
+            if health == .localNetworkDenied {
+                Log.transcription.warningVisible(
+                    "macOS blocks local network access for Pindrop; allow it in System Settings → Privacy & Security → Local Network. Using local engine."
+                )
+            } else {
+                Log.transcription.info("Board unavailable (\(String(describing: health))); using local engine")
+            }
             return nil
         }
         return BoardTranscriptionEngine(client: boardClient, baseURL: baseURL)

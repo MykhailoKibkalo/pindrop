@@ -40,6 +40,8 @@ ai:
   model: "Модель ШІ"
 all:
   _self: "Усі"
+allow:
+  pindrop_in_system_settings_privacy_securit: "Дозвольте Pindrop у Системних параметрах → Конфіденційність і безпека → Локальна мережа"
 an:
   error_occurred_while_enhancing_your_transcrip: |-
     Під час покращення транскрипції сталася помилка:

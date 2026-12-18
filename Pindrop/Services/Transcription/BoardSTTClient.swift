@@ -69,6 +69,8 @@ enum BoardSTTError: Error, LocalizedError, Equatable {
     case invalidResponse
     case timedOut
     case connectionFailed(String)
+    /// macOS Local Network privacy blocks this app from reaching LAN hosts.
+    case localNetworkDenied
 
     var errorDescription: String? {
         switch self {
@@ -84,6 +86,8 @@ enum BoardSTTError: Error, LocalizedError, Equatable {
             return "Board speech service timed out"
         case .connectionFailed(let reason):
             return "Board connection failed: \(reason)"
+        case .localNetworkDenied:
+            return "macOS blocks local network access for Pindrop (System Settings → Privacy & Security → Local Network)"
         }
     }
 }
@@ -91,6 +95,8 @@ enum BoardSTTError: Error, LocalizedError, Equatable {
 enum BoardHealthStatus: Equatable, Sendable {
     case available
     case unavailable(String)
+    /// The board may be fine, but macOS denies this app local network access.
+    case localNetworkDenied
 
     var isAvailable: Bool {
         if case .available = self { return true }
@@ -107,10 +113,16 @@ enum BoardHealthStatus: Equatable, Sendable {
 ///
 /// Health results are cached for `healthCacheTTL` so a dictation never waits on more than
 /// one ~300 ms probe.
+///
+/// Cold start: the board starts Whisper on demand after idle, so the first `/health` can take
+/// several seconds. The 300 ms decision still says "unavailable" (that dictation goes local),
+/// but the request keeps running for up to `healthWarmup` and its late answer refreshes the
+/// cache, so the board is picked up as soon as it is warm instead of 30 s later.
 @MainActor
 final class BoardSTTClient {
     struct Timeouts: Sendable {
         var health: TimeInterval = 0.3
+        var healthWarmup: TimeInterval = 10
         var transcriptionBase: TimeInterval = 8
         var transcriptionPerAudioSecond: TimeInterval = 0.5
 
@@ -126,6 +138,9 @@ final class BoardSTTClient {
         let baseURL: URL
         let status: BoardHealthStatus
         let checkedAt: Date
+        /// Probe that produced this entry. A slow probe's late answer may only replace the
+        /// entry it created, never a newer probe or a `markUnavailable` failure.
+        let probeID: UInt64?
     }
 
     private let session: URLSession
@@ -134,6 +149,7 @@ final class BoardSTTClient {
     private let now: () -> Date
     private var cachedHealth: CachedHealth?
     private var inFlightHealth: (baseURL: URL, task: Task<BoardHealthStatus, Never>)?
+    private var lastProbeID: UInt64 = 0
 
     init(
         session: URLSession = BoardSTTClient.makeDefaultSession(),
@@ -170,29 +186,66 @@ final class BoardSTTClient {
             return await inFlightHealth.task.value
         }
 
-        let task = Task { await self.probeHealth(baseURL: baseURL) }
+        lastProbeID &+= 1
+        let probeID = lastProbeID
+        let task = Task { await self.probeHealth(baseURL: baseURL, probeID: probeID) }
         inFlightHealth = (baseURL, task)
         let status = await task.value
         if inFlightHealth?.baseURL == baseURL {
             inFlightHealth = nil
         }
-        cachedHealth = CachedHealth(baseURL: baseURL, status: status, checkedAt: now())
         return status
     }
 
     /// Records a mid-request failure so the next recordings go local until the cache expires.
     func markUnavailable(baseURL: URL, reason: String) {
-        cachedHealth = CachedHealth(baseURL: baseURL, status: .unavailable(reason), checkedAt: now())
+        cachedHealth = CachedHealth(baseURL: baseURL, status: .unavailable(reason), checkedAt: now(), probeID: nil)
     }
 
     func invalidateHealthCache() {
         cachedHealth = nil
     }
 
-    private func probeHealth(baseURL: URL) async -> BoardHealthStatus {
+    /// Decides within `timeouts.health`; a slower answer is stored later (see type docs).
+    /// The probe writes the cache itself, before resuming the caller, so a late answer can
+    /// never be overwritten by its own "no answer yet" entry.
+    private func probeHealth(baseURL: URL, probeID: UInt64) async -> BoardHealthStatus {
+        let decision = HealthDecision()
+        let started = now()
+        return await withCheckedContinuation { continuation in
+            Task { @MainActor in
+                let status = await self.fetchHealth(baseURL: baseURL)
+                if decision.claim() {
+                    self.storeHealth(status, baseURL: baseURL, probeID: probeID)
+                    continuation.resume(returning: status)
+                } else if self.cachedHealth?.probeID == probeID {
+                    self.storeHealth(status, baseURL: baseURL, probeID: probeID)
+                    Log.transcription.info(
+                        "Board health answered after \(String(format: "%.2f", self.now().timeIntervalSince(started)))s (cold start): \(String(describing: status))"
+                    )
+                }
+            }
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: UInt64(self.timeouts.health * 1_000_000_000))
+                if decision.claim() {
+                    let pending = BoardHealthStatus.unavailable(
+                        "no answer within \(Int(self.timeouts.health * 1000)) ms"
+                    )
+                    self.storeHealth(pending, baseURL: baseURL, probeID: probeID)
+                    continuation.resume(returning: pending)
+                }
+            }
+        }
+    }
+
+    private func storeHealth(_ status: BoardHealthStatus, baseURL: URL, probeID: UInt64) {
+        cachedHealth = CachedHealth(baseURL: baseURL, status: status, checkedAt: now(), probeID: probeID)
+    }
+
+    private func fetchHealth(baseURL: URL) async -> BoardHealthStatus {
         var request = URLRequest(url: baseURL.appendingPathComponent(Self.healthPath))
         request.httpMethod = "GET"
-        request.timeoutInterval = timeouts.health
+        request.timeoutInterval = max(timeouts.health, timeouts.healthWarmup)
 
         do {
             let (data, response) = try await session.data(for: request)
@@ -209,7 +262,8 @@ final class BoardSTTClient {
             }
             return .available
         } catch {
-            return .unavailable(Self.mapTransportError(error).localizedDescription)
+            let mapped = Self.mapTransportError(error)
+            return mapped == .localNetworkDenied ? .localNetworkDenied : .unavailable(mapped.localizedDescription)
         }
     }
 
@@ -265,7 +319,13 @@ final class BoardSTTClient {
         else {
             throw BoardSTTError.invalidResponse
         }
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Self.collapsingWhitespace(text)
+    }
+
+    /// The board joins Whisper segments with newlines ("…для боблика\n і чіпи"). Dictation
+    /// must not type a Return mid-sentence, so all whitespace runs become single spaces.
+    nonisolated static func collapsingWhitespace(_ text: String) -> String {
+        text.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).joined(separator: " ")
     }
 
     nonisolated static func mapTransportError(_ error: Error) -> BoardSTTError {
@@ -278,9 +338,29 @@ final class BoardSTTClient {
         switch urlError.code {
         case .timedOut:
             return .timedOut
+        case .notConnectedToInternet where isLocalNetworkDenied(urlError):
+            return .localNetworkDenied
         default:
             return .connectionFailed("URLError \(urlError.code.rawValue)")
         }
+    }
+}
+
+/// Network.framework reports the privacy denial only in the underlying path description
+/// ("unsatisfied (Local network prohibited)") of an otherwise generic -1009 error.
+private func isLocalNetworkDenied(_ error: URLError) -> Bool {
+    String(describing: (error as NSError).userInfo).localizedCaseInsensitiveContains("local network prohibited")
+}
+
+/// First-come latch for the health probe race (network answer vs. decision deadline).
+@MainActor
+private final class HealthDecision {
+    private var claimed = false
+
+    func claim() -> Bool {
+        guard !claimed else { return false }
+        claimed = true
+        return true
     }
 }
 

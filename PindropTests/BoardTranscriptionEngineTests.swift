@@ -5,6 +5,7 @@
 //  Created on 2026-12-18.
 //
 
+import AVFoundation
 import Foundation
 import Testing
 @testable import Pindrop
@@ -51,6 +52,20 @@ struct BoardTranscriptionEngineTests {
         #expect(Int16(bitPattern: readUInt16(wav, at: 46)) == Int16(0.5 * Float(Int16.max)))
         #expect(Int16(bitPattern: readUInt16(wav, at: 50)) == Int16.max)    // clamped
         #expect(Int16(bitPattern: readUInt16(wav, at: 52)) == -Int16.max)   // clamped
+    }
+
+    @Test func localNetworkPrivacyDenialIsRecognized() {
+        // Shape observed live on macOS when the app lacks Local Network permission.
+        let underlying = NSError(
+            domain: "kCFErrorDomainCFNetwork",
+            code: -1009,
+            userInfo: ["_NSURLErrorNWPathKey": "unsatisfied (Local network prohibited), interface: en0[802.11], ipv4, uses wifi"]
+        )
+        let denied = URLError(.notConnectedToInternet, userInfo: [NSUnderlyingErrorKey: underlying])
+        let offline = URLError(.notConnectedToInternet)
+
+        #expect(BoardSTTClient.mapTransportError(denied) == .localNetworkDenied)
+        #expect(BoardSTTClient.mapTransportError(offline) == .connectionFailed("URLError -1009"))
     }
 
     // MARK: - Health
@@ -126,6 +141,44 @@ struct BoardTranscriptionEngineTests {
         #expect(server.requests(path: Self.healthPath).count == 2)
     }
 
+    @Test func coldStartLateHealthAnswerRefreshesCache() async throws {
+        let server = try await makeServer()
+        defer { server.stop() }
+        server.setBehavior(
+            .respondAfter(delay: 0.8, status: 200, body: Self.healthyBody),
+            method: "GET",
+            path: Self.healthPath
+        )
+        let sut = BoardSTTClient()
+
+        let started = Date()
+        let first = await sut.health(baseURL: server.baseURL)
+        #expect(!first.isAvailable, "Decision is made at the 300 ms deadline while Whisper warms up")
+        #expect(Date().timeIntervalSince(started) < 0.7)
+
+        try await Task.sleep(nanoseconds: 1_300_000_000)
+
+        #expect(await sut.health(baseURL: server.baseURL) == .available, "Late answer refreshed the cache")
+        #expect(server.requests(path: Self.healthPath).count == 1, "No second probe was needed")
+    }
+
+    @Test func lateHealthAnswerDoesNotOverrideMidRequestFailure() async throws {
+        let server = try await makeServer()
+        defer { server.stop() }
+        server.setBehavior(
+            .respondAfter(delay: 0.6, status: 200, body: Self.healthyBody),
+            method: "GET",
+            path: Self.healthPath
+        )
+        let sut = BoardSTTClient()
+
+        _ = await sut.health(baseURL: server.baseURL)
+        sut.markUnavailable(baseURL: server.baseURL, reason: "transcription dropped")
+        try await Task.sleep(nanoseconds: 1_100_000_000)
+
+        #expect(!(await sut.health(baseURL: server.baseURL)).isAvailable)
+    }
+
     @Test func markUnavailableOverridesCachedHealth() async throws {
         let server = try await makeServer()
         defer { server.stop() }
@@ -171,6 +224,21 @@ struct BoardTranscriptionEngineTests {
         #expect(request.body.range(of: Data("WAVE".utf8)) != nil)
         // 1 s of 16 kHz 16-bit mono PCM plus the WAV header.
         #expect(request.body.count > 32_000 + 44)
+    }
+
+    @Test func transcribeCollapsesSegmentNewlines() async throws {
+        let server = try await makeServer()
+        defer { server.stop() }
+        server.setBehavior(
+            .respond(status: 200, body: #"{"text":" Купити корм для Бублика\n і Чіпи.\n\nДякую. "}"#),
+            method: "POST",
+            path: Self.transcriptionPath
+        )
+        let engine = BoardTranscriptionEngine(client: BoardSTTClient(), baseURL: server.baseURL)
+
+        let text = try await engine.transcribe(audioData: oneSecondOfAudio(), options: TranscriptionOptions(language: .ukrainian))
+
+        #expect(text == "Купити корм для Бублика і Чіпи. Дякую.")
     }
 
     @Test func transcribeOmitsLanguageForAutomaticDetection() async throws {
@@ -320,6 +388,32 @@ struct BoardTranscriptionEngineTests {
         #expect(sut.lastExecutionLocation == .local)
     }
 
+    @Test func firstDictationAfterBoardIdleGoesLocalThenBoardOnceWarm() async throws {
+        let server = try await makeServer()
+        defer { server.stop() }
+        server.setBehavior(
+            .respondAfter(delay: 0.8, status: 200, body: Self.healthyBody),
+            method: "GET",
+            path: Self.healthPath
+        )
+        server.setBehavior(.respond(status: 200, body: #"{"text":"з плати"}"#), method: "POST", path: Self.transcriptionPath)
+        let local = RecordingLocalEngine()
+        let sut = try await makeService(server: server, local: local)
+
+        // Recording starts: the prefetch wakes the board but cannot wait for it.
+        await sut.prefetchBoardHealth()
+        let quick = try await sut.transcribe(audioData: oneSecondOfAudio(), options: TranscriptionOptions(language: .ukrainian))
+        #expect(quick == local.text)
+        #expect(sut.lastExecutionLocation == .local)
+
+        // The user keeps talking long enough for Whisper to come up.
+        try await Task.sleep(nanoseconds: 1_300_000_000)
+        let warm = try await sut.transcribe(audioData: oneSecondOfAudio(), options: TranscriptionOptions(language: .ukrainian))
+        #expect(warm == "з плати")
+        #expect(sut.lastExecutionLocation == .board)
+        #expect(server.requests(path: Self.healthPath).count == 1)
+    }
+
     @Test func serviceNeverContactsBoardWhenDisabled() async throws {
         let server = try await makeServer()
         defer { server.stop() }
@@ -441,6 +535,105 @@ struct BoardTranscriptionEngineTests {
 
     private func readUInt32(_ data: Data, at offset: Int) -> UInt32 {
         (0..<4).reduce(UInt32(0)) { $0 | (UInt32(data[offset + $1]) << (8 * UInt32($1))) }
+    }
+}
+
+/// Live checks against the real home board. Off by default; run at home with
+/// `TEST_RUNNER_PINDROP_BOARD_LIVE_URL=http://192.168.50.4:8177 xcodebuild test … -only-testing:PindropTests/BoardLiveTests`.
+/// Audio is synthesized with the macOS Ukrainian voice (`say -v Lesya`); the local engine is a
+/// recording stub, so any local call means the board was not chosen.
+@MainActor
+@Suite(
+    .serialized,
+    .enabled(
+        if: !(ProcessInfo.processInfo.environment["PINDROP_BOARD_LIVE_URL"] ?? "").isEmpty,
+        "Set PINDROP_BOARD_LIVE_URL to run against the real board."
+    )
+)
+struct BoardLiveTests {
+    private static let phrases = [
+        "Ні, дякую.",
+        "Я вже йду.",
+        "Нагадай мені завтра купити корм для Бублика і Чіпи.",
+    ]
+
+    private var liveURL: String {
+        ProcessInfo.processInfo.environment["PINDROP_BOARD_LIVE_URL"] ?? ""
+    }
+
+    @Test func liveBoardIsChosenOverLocalEngine() async throws {
+        let local = RecordingLocalEngine()
+        let sut = TranscriptionService(
+            engineFactory: { _ in local },
+            boardConfigurationProvider: { [liveURL] in BoardSTTConfiguration(isEnabled: true, address: liveURL) }
+        )
+        try await sut.loadModel(modelName: "stub-local", provider: .whisperKit)
+
+        let baseURL = try #require(BoardSTTConfiguration.baseURL(from: liveURL))
+        let health = await BoardSTTClient().health(baseURL: baseURL)
+        try #require(
+            health != .localNetworkDenied,
+            "macOS denies Local Network access to the test host Pindrop.app. Allow it in System Settings → Privacy & Security → Local Network, then rerun."
+        )
+        await sut.prefetchBoardHealth()
+
+        for phrase in Self.phrases {
+            let audio = try synthesize(phrase)
+            let started = Date()
+            let text = try await sut.transcribe(audioData: audio, options: TranscriptionOptions(language: .ukrainian))
+            let elapsed = Date().timeIntervalSince(started)
+            print(String(format: "[BoardLive] %.2fs audio=%.2fs location=%@ text=%@",
+                         elapsed, Double(audio.count / 4) / 16_000,
+                         sut.lastExecutionLocation?.rawValue ?? "nil", text))
+
+            #expect(sut.lastExecutionLocation == .board)
+            #expect(text.unicodeScalars.contains { (0x0400...0x04FF).contains($0.value) }, "Expected Cyrillic text")
+            #expect(!text.contains("\n"))
+        }
+        #expect(local.transcribeCallCount == 0)
+    }
+
+    @Test func unreachableBoardFallsBackLocallyWithoutHanging() async throws {
+        let host = URL(string: liveURL)?.host ?? "192.168.50.4"
+        let local = RecordingLocalEngine()
+        let sut = TranscriptionService(
+            engineFactory: { _ in local },
+            boardConfigurationProvider: { BoardSTTConfiguration(isEnabled: true, address: "\(host):8199") }
+        )
+        try await sut.loadModel(modelName: "stub-local", provider: .whisperKit)
+        let audio = try synthesize(Self.phrases[0])
+
+        let started = Date()
+        let text = try await sut.transcribe(audioData: audio, options: TranscriptionOptions(language: .ukrainian))
+        let elapsed = Date().timeIntervalSince(started)
+        print(String(format: "[BoardLive] dead port fallback %.3fs location=%@", elapsed, sut.lastExecutionLocation?.rawValue ?? "nil"))
+
+        #expect(text == local.text)
+        #expect(sut.lastExecutionLocation == .local)
+        #expect(elapsed < 1.0)
+    }
+
+    private func synthesize(_ phrase: String) throws -> Data {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pindrop-board-live-\(UUID().uuidString).wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let say = Process()
+        say.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+        say.arguments = ["-v", "Lesya", "-o", url.path, "--data-format=LEF32@16000", phrase]
+        try say.run()
+        say.waitUntilExit()
+
+        let file = try AVAudioFile(forReading: url)
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)))
+        try file.read(into: buffer)
+        let channel = try #require(buffer.floatChannelData?[0])
+        // Pad with silence like a real dictation (and to stay above 1 s).
+        let silence = [Float](repeating: 0, count: 8_000)
+        var samples = silence
+        samples.append(contentsOf: UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)))
+        samples.append(contentsOf: silence)
+        return samples.withUnsafeBufferPointer { Data(buffer: $0) }
     }
 }
 

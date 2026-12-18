@@ -131576,6 +131576,24 @@
           }
         }
       }
+    },
+    "allow_pindrop_in_system_settings_privacy_securit": {
+      "comment": "allow_pindrop_in_system_settings_privacy_securit",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Allow Pindrop in System Settings → Privacy & Security → Local Network"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Дозвольте Pindrop у Системних параметрах → Конфіденційність і безпека → Локальна мережа"
+          }
+        }
+      }
     }
   }
 }

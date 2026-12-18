@@ -37,6 +37,7 @@ enum L10nKeys {
     static let aiEnhancementWill = "ai_enhancement_will"
     static let aiModel = "ai_model"
     static let all = "all"
+    static let allowPindropInSystemSettingsPrivacySecurit = "allow_pindrop_in_system_settings_privacy_securit"
     static let anErrorOccurredWhileEnhancingYourTranscrip = "an_error_occurred_while_enhancing_your_transcrip"
     static let anErrorOccurredWhileEnhancingYourTranscrip8c664cb4 = "an_error_occurred_while_enhancing_your_transcrip_8c664cb4"
     static let anthropic = "anthropic"
