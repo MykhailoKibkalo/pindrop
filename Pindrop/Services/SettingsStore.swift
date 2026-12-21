@@ -709,6 +709,7 @@ final class SettingsStore: ObservableObject {
     init() {
        guard !SettingsStoreRuntime.isPreview else { return }
        migrateLegacyCustomEndpointIfNeeded()
+       migrateLegacyBoardAddressIfNeeded()
        refreshCachedAPIEndpoint()
        // Only infer provider from the stored endpoint URL if the user hasn't explicitly
        // chosen a provider that doesn't use an endpoint (e.g. Apple Intelligence).
@@ -852,6 +853,15 @@ final class SettingsStore: ObservableObject {
          try? saveToKeychain(value: trimmed, account: account)
       }
       try? deleteFromKeychain(account: apiEndpointAccount)
+   }
+
+   /// The board's permanent address is its Tailscale IP (`BoardSTTConfiguration.defaultHost`).
+   /// A stored address that still equals the pre-Tailscale LAN default was never customized,
+   /// so it moves to the new default; anything else is the user's own input and stays.
+   private func migrateLegacyBoardAddressIfNeeded() {
+      let migrated = BoardSTTConfiguration.migratingLegacyAddress(boardAddress)
+      guard migrated != boardAddress else { return }
+      boardAddress = migrated
    }
 
    private func refreshCachedAPIEndpoint() {

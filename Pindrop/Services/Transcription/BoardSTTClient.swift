@@ -24,7 +24,12 @@ enum TranscriptionExecutionLocation: String, Sendable, Equatable {
 
 /// User-facing configuration for the home board speech-to-text server.
 struct BoardSTTConfiguration: Equatable, Sendable {
-    static let defaultHost = "192.168.50.4"
+    /// Permanent Tailscale address of the board (BC-250). The board moved from the wired
+    /// LAN to Wi-Fi, so its router-assigned IP changes; the Tailscale address never does.
+    static let defaultHost = "100.113.175.6"
+    /// The pre-Tailscale LAN default. A stored address still equal to it was never
+    /// customized by the user — see `migratingLegacyAddress`.
+    static let legacyDefaultHost = "192.168.50.4"
     static let defaultPort = 8177
     static let disabled = BoardSTTConfiguration(isEnabled: false, address: defaultHost)
 
@@ -37,7 +42,7 @@ struct BoardSTTConfiguration: Equatable, Sendable {
     /// True when the board should be tried before the local engine.
     var isActive: Bool { isEnabled && baseURL != nil }
 
-    /// Accepts `192.168.50.4`, `192.168.50.4:8177`, `board.local`, or a full
+    /// Accepts `100.113.175.6`, `100.113.175.6:8177`, `board.local`, or a full
     /// `http://host:port` URL. Bare hosts get `http://` and the default STT port.
     static func baseURL(from address: String) -> URL? {
         let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -60,6 +65,49 @@ struct BoardSTTConfiguration: Equatable, Sendable {
         components.fragment = nil
         return components.url
     }
+
+    /// Moves a stored address that still equals the pre-Tailscale LAN default to the current
+    /// default. Any other value — including a legacy-shaped host with a port — is the user's
+    /// own input and is returned untouched. Applied once at app start.
+    static func migratingLegacyAddress(_ address: String) -> String {
+        let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed == legacyDefaultHost ? defaultHost : address
+    }
+
+    /// True for hosts macOS's Local Network privacy can gate: loopback, link-local,
+    /// RFC 1918 addresses, mDNS-style names, and bare hostnames resolved on the LAN.
+    /// The board's Tailscale range (`100.64.0.0/10`) is deliberately not "local network":
+    /// the Local Network permission never applies to it, so a failure there must not be
+    /// reported as a Local Network denial.
+    static func isLocalNetworkHost(_ host: String) -> Bool {
+        let normalized = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty else { return false }
+        if normalized == "localhost"
+            || normalized.hasSuffix(".local")
+            || normalized.hasSuffix(".home.arpa")
+            || normalized.hasSuffix(".internal")
+        {
+            return true
+        }
+        // A bare single-label name (e.g. `board`) resolves through the LAN search domain.
+        if !normalized.contains("."), !normalized.contains(":") { return true }
+        if normalized.contains(":") {  // IPv6 literal: ULA fc00::/7 and link-local fe80::/10.
+            if normalized == "::1" { return true }
+            guard let firstGroup = normalized.split(separator: ":").first,
+                  let value = UInt16(firstGroup, radix: 16)
+            else { return false }
+            return (value & 0xfe00) == 0xfc00 || (value & 0xffc0) == 0xfe80
+        }
+        // IPv4 literal: loopback, RFC 1918, link-local. Tailscale's 100.64.0.0/10 is not.
+        let octets = normalized.split(separator: ".").compactMap { Int($0) }
+        guard octets.count == 4, octets.allSatisfy({ (0...255).contains($0) }) else { return false }
+        switch (octets[0], octets[1]) {
+        case (127, _), (10, _): return true
+        case (169, 254), (192, 168): return true
+        case (172, 16...31): return true
+        default: return false
+        }
+    }
 }
 
 enum BoardSTTError: Error, LocalizedError, Equatable {
@@ -69,7 +117,8 @@ enum BoardSTTError: Error, LocalizedError, Equatable {
     case invalidResponse
     case timedOut
     case connectionFailed(String)
-    /// macOS Local Network privacy blocks this app from reaching LAN hosts.
+    /// macOS Local Network privacy blocks this app from reaching LAN hosts. Never applies
+    /// to the Tailscale board address — see `isLocalNetworkHost`.
     case localNetworkDenied
 
     var errorDescription: String? {
@@ -95,7 +144,8 @@ enum BoardSTTError: Error, LocalizedError, Equatable {
 enum BoardHealthStatus: Equatable, Sendable {
     case available
     case unavailable(String)
-    /// The board may be fine, but macOS denies this app local network access.
+    /// The board may be fine, but macOS denies this app local network access
+    /// (LAN board addresses only).
     case localNetworkDenied
 
     var isAvailable: Bool {
@@ -338,7 +388,8 @@ final class BoardSTTClient {
         switch urlError.code {
         case .timedOut:
             return .timedOut
-        case .notConnectedToInternet where isLocalNetworkDenied(urlError):
+        case .notConnectedToInternet
+        where isLocalNetworkDenied(urlError) && localNetworkAdviceApplies(to: urlError):
             return .localNetworkDenied
         default:
             return .connectionFailed("URLError \(urlError.code.rawValue)")
@@ -350,6 +401,17 @@ final class BoardSTTClient {
 /// ("unsatisfied (Local network prohibited)") of an otherwise generic -1009 error.
 private func isLocalNetworkDenied(_ error: URLError) -> Bool {
     String(describing: (error as NSError).userInfo).localizedCaseInsensitiveContains("local network prohibited")
+}
+
+/// The Local Network advice only fits LAN targets (see `BoardSTTConfiguration.isLocalNetworkHost`).
+/// A "Local network prohibited" report against the board's Tailscale address is surfaced as a
+/// plain connection failure — that permission never applies there, so the app must not tell the
+/// user to enable it. When the failing URL is unknown, keep the legacy classification.
+private func localNetworkAdviceApplies(to error: URLError) -> Bool {
+    guard let failingURL = (error as NSError).userInfo[NSURLErrorFailingURLStringErrorKey] as? String,
+          let host = URL(string: failingURL)?.host
+    else { return true }
+    return BoardSTTConfiguration.isLocalNetworkHost(host)
 }
 
 /// First-come latch for the health probe race (network answer vs. decision deadline).

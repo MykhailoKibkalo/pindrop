@@ -22,7 +22,7 @@ struct BoardTranscriptionEngineTests {
     // MARK: - Configuration
 
     @Test func baseURLNormalizesBareHostsAndPorts() {
-        #expect(BoardSTTConfiguration.baseURL(from: "192.168.50.4")?.absoluteString == "http://192.168.50.4:8177")
+        #expect(BoardSTTConfiguration.baseURL(from: "100.113.175.6")?.absoluteString == "http://100.113.175.6:8177")
         #expect(BoardSTTConfiguration.baseURL(from: "  192.168.50.4:9000 ")?.absoluteString == "http://192.168.50.4:9000")
         #expect(BoardSTTConfiguration.baseURL(from: "http://board.local")?.absoluteString == "http://board.local:8177")
         #expect(BoardSTTConfiguration.baseURL(from: "https://board.local:8443/ignored?x=1")?.absoluteString == "https://board.local:8443")
@@ -31,10 +31,41 @@ struct BoardTranscriptionEngineTests {
     }
 
     @Test func configurationIsActiveOnlyWhenEnabledWithValidAddress() {
-        #expect(BoardSTTConfiguration(isEnabled: true, address: "192.168.50.4").isActive)
-        #expect(!BoardSTTConfiguration(isEnabled: false, address: "192.168.50.4").isActive)
+        #expect(BoardSTTConfiguration(isEnabled: true, address: "100.113.175.6").isActive)
+        #expect(!BoardSTTConfiguration(isEnabled: false, address: "100.113.175.6").isActive)
         #expect(!BoardSTTConfiguration(isEnabled: true, address: " ").isActive)
         #expect(!BoardSTTConfiguration.disabled.isActive)
+    }
+
+    @Test func legacyLANDefaultMigratesToTheTailscaleAddress() {
+        #expect(BoardSTTConfiguration.defaultHost == "100.113.175.6")
+        #expect(BoardSTTConfiguration.legacyDefaultHost == "192.168.50.4")
+
+        // A stored value that still equals the old default was never customized.
+        #expect(BoardSTTConfiguration.migratingLegacyAddress("192.168.50.4") == "100.113.175.6")
+        #expect(BoardSTTConfiguration.migratingLegacyAddress(" 192.168.50.4 ") == "100.113.175.6")
+
+        // Anything else is the user's own input and stays untouched.
+        #expect(BoardSTTConfiguration.migratingLegacyAddress("100.113.175.6") == "100.113.175.6")
+        #expect(BoardSTTConfiguration.migratingLegacyAddress("192.168.50.4:9000") == "192.168.50.4:9000")
+        #expect(BoardSTTConfiguration.migratingLegacyAddress("board.local") == "board.local")
+    }
+
+    @Test func localNetworkAdviceOnlyAppliesToLANHosts() {
+        #expect(BoardSTTConfiguration.isLocalNetworkHost("192.168.50.4"))
+        #expect(BoardSTTConfiguration.isLocalNetworkHost("10.0.0.7"))
+        #expect(BoardSTTConfiguration.isLocalNetworkHost("172.16.4.2"))
+        #expect(BoardSTTConfiguration.isLocalNetworkHost("127.0.0.1"))
+        #expect(BoardSTTConfiguration.isLocalNetworkHost("board.local"))
+        #expect(BoardSTTConfiguration.isLocalNetworkHost("board"))
+        #expect(BoardSTTConfiguration.isLocalNetworkHost("fe80::1a:2b"))
+        #expect(BoardSTTConfiguration.isLocalNetworkHost("fd00::5"))
+
+        // The board's Tailscale range is not a LAN peer: the Local Network permission
+        // never applies to it, so the app must not advise enabling it.
+        #expect(!BoardSTTConfiguration.isLocalNetworkHost("100.113.175.6"))
+        #expect(!BoardSTTConfiguration.isLocalNetworkHost("example.com"))
+        #expect(!BoardSTTConfiguration.isLocalNetworkHost("8.8.8.8"))
     }
 
     @Test func wavEncodingWrites16kMono16BitPCM() throws {
@@ -55,7 +86,8 @@ struct BoardTranscriptionEngineTests {
     }
 
     @Test func localNetworkPrivacyDenialIsRecognized() {
-        // Shape observed live on macOS when the app lacks Local Network permission.
+        // Shape observed live on macOS when the app lacks Local Network permission. With no
+        // failing URL to inspect, the denial keeps its legacy classification.
         let underlying = NSError(
             domain: "kCFErrorDomainCFNetwork",
             code: -1009,
@@ -66,6 +98,34 @@ struct BoardTranscriptionEngineTests {
 
         #expect(BoardSTTClient.mapTransportError(denied) == .localNetworkDenied)
         #expect(BoardSTTClient.mapTransportError(offline) == .connectionFailed("URLError -1009"))
+    }
+
+    @Test func tailscaleHostDoesNotGetTheLocalNetworkAdvice() {
+        // The same denial shape, carried by a request to the board's Tailscale address,
+        // is a plain connection failure: the Local Network permission never applies there.
+        let underlying = NSError(
+            domain: "kCFErrorDomainCFNetwork",
+            code: -1009,
+            userInfo: ["_NSURLErrorNWPathKey": "unsatisfied (Local network prohibited), interface: utun8, ipv4"]
+        )
+        func denial(failingURL: String) -> URLError {
+            URLError(
+                .notConnectedToInternet,
+                userInfo: [
+                    NSUnderlyingErrorKey: underlying,
+                    NSURLErrorFailingURLStringErrorKey: failingURL,
+                ]
+            )
+        }
+
+        #expect(
+            BoardSTTClient.mapTransportError(denial(failingURL: "http://100.113.175.6:8177/health"))
+                == .connectionFailed("URLError -1009")
+        )
+        #expect(
+            BoardSTTClient.mapTransportError(denial(failingURL: "http://192.168.50.4:8177/health"))
+                == .localNetworkDenied
+        )
     }
 
     // MARK: - Health
@@ -539,7 +599,7 @@ struct BoardTranscriptionEngineTests {
 }
 
 /// Live checks against the real home board. Off by default; run at home with
-/// `TEST_RUNNER_PINDROP_BOARD_LIVE_URL=http://192.168.50.4:8177 xcodebuild test … -only-testing:PindropTests/BoardLiveTests`.
+/// `TEST_RUNNER_PINDROP_BOARD_LIVE_URL=http://100.113.175.6:8177 xcodebuild test … -only-testing:PindropTests/BoardLiveTests`.
 /// Audio is synthesized with the macOS Ukrainian voice (`say -v Lesya`); the local engine is a
 /// recording stub, so any local call means the board was not chosen.
 @MainActor
@@ -594,7 +654,7 @@ struct BoardLiveTests {
     }
 
     @Test func unreachableBoardFallsBackLocallyWithoutHanging() async throws {
-        let host = URL(string: liveURL)?.host ?? "192.168.50.4"
+        let host = URL(string: liveURL)?.host ?? BoardSTTConfiguration.defaultHost
         let local = RecordingLocalEngine()
         let sut = TranscriptionService(
             engineFactory: { _ in local },
